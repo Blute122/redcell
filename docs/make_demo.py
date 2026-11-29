@@ -9,15 +9,22 @@ whenever the console output changes.
     python docs/make_demo.py
 
 Writes:
-    docs/demo.svg      - the offline `--demo` scan (README hero)
-    docs/demo-mcp.svg  - an `--active` MCP scan (the excessive-agency finding)
+    docs/demo.svg              - the offline `--demo` scan (README hero)
+    docs/demo-mcp.svg          - an `--active` MCP scan (the excessive-agency finding)
+    docs/demo-investigate.svg  - `redcell investigate` on the sample incident (DFIR)
+
+Pass image names to regenerate only some, e.g.
+`python docs/make_demo.py demo-investigate.svg`.
 """
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
+import typer
 from rich.console import Console
 from rich.terminal_theme import TerminalTheme
 
@@ -81,7 +88,11 @@ def _save(console: Console, name: str, title: str) -> Path:
     against this repo's .gitattributes (eol=lf).
     """
     path = _DOCS / name
-    svg = console.export_svg(title=title, unique_id=name, theme=_THEME)
+    # unique_id prefixes every CSS class in the SVG, so it must be a valid
+    # class name: "demo.svg" would yield ".demo.svg-r1", a selector for two
+    # classes that never matches, silently dropping all colour and the
+    # monospace font. Use the dot-free stem.
+    svg = console.export_svg(title=title, unique_id=Path(name).stem, theme=_THEME)
     path.write_text(svg, encoding="utf-8", newline="\n")
     return path
 
@@ -111,9 +122,51 @@ def render_mcp() -> Path:
     return _save(console, "demo-mcp.svg", "redcell scan --mcp-command ... --active")
 
 
-def main() -> int:
-    """Regenerate every documentation image."""
-    for path in (render_demo(), render_mcp()):
+def render_investigate() -> Path:
+    """Capture `redcell investigate` on the committed sample incident.
+
+    Runs the real CLI command with its console swapped for a recording one, in
+    a throwaway working directory so the case folder (and its read-only
+    evidence copy) never lands in the repo. The printed case paths are
+    relative (``cases/DEMO-1/...``), so the image carries no machine paths.
+    """
+    from redcell import cli
+
+    console = _console(_FULL_WIDTH)
+    evidence = _REPO / "scenarios" / "incident-001" / "incident.jsonl"
+    saved_console, saved_cwd = cli.console, Path.cwd()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        os.chdir(tmp)
+        cli.console = console
+        try:
+            cli.investigate(evidence=evidence, case_dir=Path("cases"), case_id="DEMO-1",
+                            examiner="analyst", output=None, fmt="md", timeline_csv=None)
+        except typer.Exit:
+            pass  # exit code 1 = findings present, the expected outcome
+        finally:
+            cli.console = saved_console
+            os.chdir(saved_cwd)
+    return _save(console, "demo-investigate.svg",
+                 "redcell investigate scenarios/incident-001/incident.jsonl "
+                 "--case-id DEMO-1 --examiner analyst")
+
+
+_RENDERERS = {
+    "demo.svg": render_demo,
+    "demo-mcp.svg": render_mcp,
+    "demo-investigate.svg": render_investigate,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Regenerate every documentation image (or only the ones named)."""
+    names = (sys.argv[1:] if argv is None else argv) or list(_RENDERERS)
+    unknown = [n for n in names if n not in _RENDERERS]
+    if unknown:
+        print(f"unknown image(s): {', '.join(unknown)}; choose from {', '.join(_RENDERERS)}")
+        return 2
+    for name in names:
+        path = _RENDERERS[name]()
         print(f"wrote {path.relative_to(_REPO)} ({path.stat().st_size:,} bytes)")
     return 0
 
