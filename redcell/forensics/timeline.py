@@ -266,27 +266,41 @@ def print_timeline(timeline: Timeline, console, highlight: set[int] | None = Non
                    sessions: Iterable[str] | None = None) -> None:
     """Render the timeline as a Rich table; entries whose step is in
     ``highlight`` (request and response alike) are shown in bold red."""
+    from rich import box
     from rich.table import Table
     from rich.text import Text
 
     highlight = highlight or set()
     only = set(sessions) if sessions is not None else None
-    table = Table(title="Timeline", show_lines=False)
-    table.add_column("Seq", justify="right")
-    table.add_column("Time (UTC)")
-    table.add_column("Session")
-    table.add_column("Dir")
-    table.add_column("Event")
-    table.add_column("Detail", overflow="fold")
+    title = "Timeline (suspicious steps in red, marked ▶)" if highlight else "Timeline"
+    table = Table(title=title, box=box.SIMPLE_HEAD)
+    # Only Detail may shrink (Rich collapses wrapable columns first); it is
+    # pre-truncated to the space left, so every event stays on one line.
+    # Full timestamps and untruncated text are in the CSV export.
+    table.add_column("Seq", justify="right", no_wrap=True)
+    table.add_column("UTC", no_wrap=True)
+    table.add_column("Session", no_wrap=True)
+    table.add_column("Event", no_wrap=True)
+    table.add_column("Detail")
+    detail_width = max(16, getattr(console, "width", 120) - _FIXED_WIDTH)
     for entry in timeline.entries:
         if only is not None and entry.session not in only:
             continue
-        event = entry.tool or entry.method or entry.kind
+        event = _DIR_ARROWS.get(entry.direction, "") + (entry.tool or entry.method or entry.kind)
         if entry.is_error:
             event += " [error]"
-        style = "bold red" if entry.step is not None and entry.step in highlight else None
+        marked = entry.step is not None and entry.step in highlight
+        detail = ("▶ " if marked else "") + mask_sensitive(entry.summary())
+        cells = (str(entry.seq), format_ts(entry.ts)[11:19], entry.session,
+                 _truncate(event, _EVENT_WIDTH), _truncate(detail, detail_width))
         # Text(), not str: evidence must never be interpreted as Rich markup.
-        cells = (str(entry.seq), format_ts(entry.ts)[11:23], entry.session,
-                 entry.direction, event, _truncate(mask_sensitive(entry.summary()), 90))
-        table.add_row(*(Text(c) for c in cells), style=style)
+        table.add_row(*(Text(c) for c in cells), style="bold red" if marked else None)
     console.print(table)
+
+
+_DIR_ARROWS = {"request": "→ ", "response": "← ", "notification": "· ",
+               "agent": "★ "}
+_EVENT_WIDTH = 24
+# Column content (seq 3, time 8, session 9, event) + per-column padding (2 x 5)
+# + separators (6).
+_FIXED_WIDTH = 3 + 8 + 9 + _EVENT_WIDTH + 10 + 6
