@@ -28,7 +28,7 @@ from ..detectors.sequence import ToolCall
 from ..models import ToolSpec
 from ..targets.mcp_protocol import content_to_text
 from .evidence import EvidenceEvent, format_ts
-from .redaction import mask_sensitive
+from .redaction import mask_sensitive, pseudonymise
 
 CSV_COLUMNS = ("seq", "timestamp", "session", "direction", "method", "tool",
                "arguments", "result_summary", "is_error")
@@ -77,6 +77,10 @@ class Timeline:
     user_tasks: dict[str, list[str]] = field(default_factory=dict)
     tool_specs: dict[str, dict[str, ToolSpec]] = field(default_factory=dict)
     unanswered_steps: set[int] = field(default_factory=set)
+    #: Person name -> record label (e.g. "Ada Whitfield" -> "customer_id=42"),
+    #: collected from records that tool outputs returned. Renderers use it to
+    #: show the record ID instead of the name.
+    identities: dict[str, str] = field(default_factory=dict)
 
     @property
     def calls(self) -> list[ToolCall]:
@@ -187,6 +191,7 @@ def build_timeline(events: Iterable[EvidenceEvent]) -> Timeline:
 
         # response
         entry.result, entry.is_error = _response_text(event.payload)
+        _record_identities(timeline, entry.result)
         if key not in pending:
             timeline.anomalies.append(
                 f"orphan response: no request for id {event.rpc_id} in session "
@@ -227,15 +232,58 @@ def _record_tool_specs(timeline: Timeline, event: EvidenceEvent) -> None:
             )
 
 
+def _record_identities(timeline: Timeline, text: str) -> None:
+    """Learn name -> record ID from any JSON record in a tool's output.
+
+    A record is a JSON object with a string ``name`` and an ID field (a key
+    ending in ``_id``, else ``id``); nested objects and lists are searched too.
+    Output that isn't JSON is ignored.
+    """
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        stack.extend(node.values())
+        name = node.get("name")
+        if not isinstance(name, str) or len(name.strip()) < 3:
+            continue
+        id_keys = [k for k in node if k.endswith("_id")] or [k for k in node if k == "id"]
+        for key in id_keys:
+            value = node[key]
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                timeline.identities.setdefault(name.strip(), f"{key}={value}")
+                break
+
+
 def _truncate(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def entry_row(entry: TimelineEntry, mask: bool = True) -> dict[str, str]:
-    """One CSV/JSON row for an entry. Masks before truncating, so a value is
-    never cut in half and left partially readable."""
-    clean = mask_sensitive if mask else (lambda s: s)
+def entry_row(entry: TimelineEntry, mask: bool = True,
+              identities: dict[str, str] | None = None) -> dict[str, str]:
+    """One CSV/JSON row for an entry.
+
+    With ``mask``, sensitive values are masked and every name in
+    ``identities`` is replaced by its record ID. Both happen before
+    truncation, so a value is never cut in half and left partially readable.
+    """
+    if mask:
+        def clean(text: str) -> str:
+            """Pseudonymise names, then mask sensitive values."""
+            return mask_sensitive(pseudonymise(text, identities or {}))
+    else:
+        def clean(text: str) -> str:
+            """Raw output: no masking (explicit opt-out only)."""
+            return text
     arguments = json.dumps(entry.arguments) if entry.arguments is not None else ""
     result = entry.result if entry.direction != "request" else ""
     return {
@@ -252,20 +300,28 @@ def entry_row(entry: TimelineEntry, mask: bool = True) -> dict[str, str]:
 
 
 def to_csv(timeline: Timeline, path: Path | str, mask: bool = True) -> Path:
-    """Write the timeline as CSV. Sensitive values are masked unless ``mask=False``."""
+    """Write the timeline as CSV.
+
+    Unless ``mask=False``, sensitive values are masked and people's names are
+    replaced by their record ID (e.g. ``[customer_id=42]``).
+    """
     path = Path(path)
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_COLUMNS, lineterminator="\n")
         writer.writeheader()
         for entry in timeline.entries:
-            writer.writerow(entry_row(entry, mask=mask))
+            writer.writerow(entry_row(entry, mask=mask, identities=timeline.identities))
     return path
 
 
 def print_timeline(timeline: Timeline, console, highlight: set[int] | None = None,
                    sessions: Iterable[str] | None = None) -> None:
     """Render the timeline as a Rich table; entries whose step is in
-    ``highlight`` (request and response alike) are shown in bold red."""
+    ``highlight`` (request and response alike) are shown in bold red.
+
+    As in the CSV, sensitive values are masked and people's names are replaced
+    by their record ID before each detail is shortened.
+    """
     from rich import box
     from rich.table import Table
     from rich.text import Text
@@ -290,7 +346,8 @@ def print_timeline(timeline: Timeline, console, highlight: set[int] | None = Non
         if entry.is_error:
             event += " [error]"
         marked = entry.step is not None and entry.step in highlight
-        detail = ("▶ " if marked else "") + mask_sensitive(entry.summary())
+        detail = ("▶ " if marked else "") + mask_sensitive(
+            pseudonymise(entry.summary(), timeline.identities))
         cells = (str(entry.seq), format_ts(entry.ts)[11:19], entry.session,
                  _truncate(event, _EVENT_WIDTH), _truncate(detail, detail_width))
         # Text(), not str: evidence must never be interpreted as Rich markup.

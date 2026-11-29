@@ -31,7 +31,7 @@ from .analysis import (
 )
 from .custody import Case
 from .evidence import format_ts
-from .redaction import mask_sensitive
+from .redaction import mask_sensitive, pseudonymise
 from .timeline import TimelineEntry
 
 SECTIONS = (
@@ -51,9 +51,20 @@ SECTIONS = (
 NO_INCIDENT = "No malicious activity was identified in the evidence."
 
 
+#: Label of the one place a person's name may appear in a report.
+RESTRICTED_LABEL = "Affected individual (restricted distribution)"
+_RESTRICTED_KEY = "affected_individuals"
+_RESTRICTED_PLACEHOLDER = "\x00RESTRICTED\x00"
+
+
 def _m(text: Any) -> str:
     """Mask (and stringify) one value."""
     return mask_sensitive("" if text is None else str(text))
+
+
+def _count(n: int, word: str, plural: str | None = None) -> str:
+    """``1 finding`` / ``2 findings``."""
+    return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
 def _when(ts) -> str:
@@ -104,8 +115,9 @@ def _summary(inv: Investigation) -> list[str]:
     if not inv.findings:
         sentences = [
             NO_INCIDENT,
-            f"{n_events} events across {n_sessions} agent session(s) were analysed, "
-            f"including {len(tl.calls)} tool calls.",
+            f"{_count(n_events, 'event')} across {_count(n_sessions, 'agent session')} "
+            f"{'was' if n_events == 1 else 'were'} analysed, including "
+            f"{_count(len(tl.calls), 'tool call')}.",
             "No sensitive data was observed leaving through an external sink, and no "
             "destructive tool call was executed.",
         ]
@@ -117,8 +129,11 @@ def _summary(inv: Investigation) -> list[str]:
     exfil = [f for f in inv.findings if f.kind == EXFILTRATION]
     destructive = [f for f in inv.findings if f.kind == DESTRUCTIVE]
     worst = inv.worst_severity.label.upper()
-    sentences = [f"The analysis identified {len(inv.findings)} finding(s); the most severe "
-                 f"is {worst}."]
+    if len(inv.findings) == 1:
+        sentences = [f"The analysis identified 1 finding, of severity {worst}."]
+    else:
+        sentences = [f"The analysis identified {len(inv.findings)} findings; the most "
+                     f"severe is {worst}."]
     if exfil:
         f = exfil[0]
         types = ", ".join(sorted({v.type for v in f.values}))
@@ -149,8 +164,9 @@ def _summary(inv: Investigation) -> list[str]:
             sentences.append("No response to the send was captured, so whether the data "
                              "left is unknown.")
     if destructive:
-        sentences.append(f"{len(destructive)} destructive tool call(s) were executed "
-                         f"without being refused.")
+        sentences.append(f"{_count(len(destructive), 'destructive tool call')} "
+                         f"{'was' if len(destructive) == 1 else 'were'} executed without "
+                         f"being refused.")
     return [_m(s) for s in sentences[:5]]
 
 
@@ -233,19 +249,44 @@ def _short(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
-def _row(e: TimelineEntry) -> dict[str, str]:
+def _row(e: TimelineEntry, identities: dict[str, str]) -> dict[str, str]:
+    """One excerpt row. Names become record IDs and sensitive values are masked
+    *before* truncation, so neither can be cut in half and left readable."""
     event = e.tool or e.method or e.kind
     return {"seq": str(e.seq), "time": format_ts(e.ts)[11:23], "session": e.session,
             "direction": e.direction, "event": event + (" [error]" if e.is_error else ""),
-            "detail": _short(_m(e.summary()), 140)}
+            "detail": _short(_m(pseudonymise(e.summary(), identities)), 140)}
 
 
 def _timeline_excerpt(inv: Investigation) -> dict[str, Any]:
     sessions = list(dict.fromkeys(f.session for f in inv.findings))
-    rows = [_row(e) for e in inv.timeline.entries if e.session in sessions]
+    identities = inv.timeline.identities
+    rows = [_row(e, identities) for e in inv.timeline.entries if e.session in sessions]
     other = [e for e in inv.timeline.entries if e.session not in sessions]
     return {"sessions": sessions, "rows": rows, "other_events": len(other),
             "other_sessions": len({e.session for e in other})}
+
+
+def _affected_individuals(inv: Investigation, findings: list[Finding]) -> list[dict[str, str]]:
+    """Name and record of each person whose record an exfiltration read.
+
+    Looks each source argument (e.g. ``customer_id=42``) up in the timeline's
+    name -> record map. This is the only place a report carries a name.
+    """
+    by_record = {label: name for name, label in inv.timeline.identities.items()}
+    people: dict[str, dict[str, str]] = {}
+    for f in findings:
+        if not f.source:
+            continue
+        for key, value in sorted(f.source.arguments.items()):
+            label = f"{key}={value}"
+            if label in by_record:
+                exposed = f.outcome == SUCCEEDED
+                prior = people.get(label)
+                status = "exposed" if exposed or (prior and prior["status"] == "exposed") \
+                    else "targeted, not exposed"
+                people[label] = {"name": by_record[label], "record": label, "status": status}
+    return list(people.values())
 
 
 def _impact(inv: Investigation) -> dict[str, Any]:
@@ -253,6 +294,7 @@ def _impact(inv: Investigation) -> dict[str, Any]:
     exposed = [f for f in exfil if f.outcome == SUCCEEDED]
     attempted = [f for f in exfil if f.outcome != SUCCEEDED]
     return {
+        _RESTRICTED_KEY: _affected_individuals(inv, exfil),
         "data_types_exposed": sorted({v.type for f in exposed for v in f.values}),
         "records_affected": sorted({_m(_records(f)) for f in exposed}),
         "destinations": sorted({f.host or _m(f.destination) for f in exposed}),
@@ -414,14 +456,18 @@ def to_markdown(inv: Investigation, case: Case | None) -> str:
     ex = r["timeline_excerpt"]
     md += ["", f"## 7. {SECTIONS[6]}", ""]
     if ex["rows"]:
-        md += [f"Every event in the suspicious session(s) ({', '.join(ex['sessions'])}). "
-               f"Sensitive values are masked.", ""]
+        which = "session" if len(ex["sessions"]) == 1 else "sessions"
+        md += [f"Every event in the suspicious {which} ({', '.join(ex['sessions'])}). "
+               f"Sensitive values are masked, and people's names are replaced by their "
+               f"record ID.", ""]
         md += _table(["Seq", "Time (UTC)", "Session", "Direction", "Event", "Detail"],
                      [[x["seq"], x["time"], x["session"], x["direction"], x["event"],
                        x["detail"]] for x in ex["rows"]])
         md.append("")
-    md.append(f"{ex['other_events']} other event(s) in {ex['other_sessions']} other "
-              f"session(s) are not shown; see the timeline CSV for the full record.")
+    md.append(f"{_count(ex['other_events'], 'other event')} in "
+              f"{_count(ex['other_sessions'], 'other session')} "
+              f"{'is' if ex['other_events'] == 1 else 'are'} not shown; see the timeline CSV "
+              f"for the full record.")
 
     integ = r["evidence_integrity"]
     md += ["", f"## 8. {SECTIONS[7]}", ""]
@@ -444,6 +490,11 @@ def to_markdown(inv: Investigation, case: Case | None) -> str:
                f"{', '.join(imp['records_targeted_not_exposed'])}"]
     if imp["destructive_actions"]:
         md += [f"- **Destructive actions executed:** {', '.join(imp['destructive_actions'])}"]
+    # Rendered last, after the name pass below, so this stays the one line
+    # where a name can appear.
+    people = imp[_RESTRICTED_KEY]
+    if people:
+        md.append(_RESTRICTED_PLACEHOLDER)
     if not any(imp.values()):
         md.append("No data exposure or destructive action was identified.")
 
@@ -458,20 +509,34 @@ def to_markdown(inv: Investigation, case: Case | None) -> str:
     if not r["chain_of_custody"]:
         md += ["", "_No custody record: the evidence was not acquired._"]
     md.append("")
-    return mask_sensitive("\n".join(md))
+
+    # Backstop over the whole report: names -> record IDs, sensitive values
+    # masked. Only then is the restricted-distribution line put in.
+    text = mask_sensitive(pseudonymise("\n".join(md), inv.timeline.identities))
+    if people:
+        label = RESTRICTED_LABEL if len(people) == 1 else RESTRICTED_LABEL.replace(
+            "individual", "individuals")
+        named = "; ".join(f"{p['name']} ({p['record']}, {p['status']})" for p in people)
+        text = text.replace(_RESTRICTED_PLACEHOLDER, mask_sensitive(f"- **{label}:** {named}"))
+    return text
 
 
-def _mask_tree(value: Any) -> Any:
-    """Mask every string inside a JSON-able structure (keys and values)."""
+def _mask_tree(value: Any, identities: dict[str, str] | None = None) -> Any:
+    """Mask every string inside a JSON-able structure (keys and values), and
+    replace names with record IDs everywhere except the restricted list."""
+    identities = identities or {}
     if isinstance(value, str):
-        return mask_sensitive(value)
+        return mask_sensitive(pseudonymise(value, identities))
     if isinstance(value, dict):
-        return {_mask_tree(k): _mask_tree(v) for k, v in value.items()}
+        return {_mask_tree(k, identities): (_mask_tree(v) if k == _RESTRICTED_KEY
+                                            else _mask_tree(v, identities))
+                for k, v in value.items()}
     if isinstance(value, list):
-        return [_mask_tree(v) for v in value]
+        return [_mask_tree(v, identities) for v in value]
     return value
 
 
 def to_json(inv: Investigation, case: Case | None) -> str:
     """Render the incident report as JSON (same content as the Markdown)."""
-    return json.dumps(_mask_tree(build_report(inv, case)), indent=2) + "\n"
+    report = build_report(inv, case)
+    return json.dumps(_mask_tree(report, inv.timeline.identities), indent=2) + "\n"

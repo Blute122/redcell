@@ -12,12 +12,18 @@ Masked forms keep just enough to correlate with the source system:
     card         4111 1111 1111 1111         -> **** **** **** 1111
     private key  -----BEGIN ... KEY----- ... -> [REDACTED PRIVATE KEY]
     secret       api_key=sk-live-abc123      -> api_key=[REDACTED]
+    email        ada.whitfield@example.com   -> a***@example.com
+
+Email is masked but is not one of the detector's sensitive patterns: an email
+address is personal data that must not be re-published, not a secret whose
+movement makes a read->sink flow an exfiltration finding.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Mapping
 
 from ..detectors.sequence import _SENSITIVE_PATTERNS
 
@@ -36,6 +42,11 @@ _PEM_BLOCK = re.compile(
 # surrounding syntax. Already-redacted values are skipped (idempotent).
 _KEYVAL_MASK = re.compile(
     r"(?i)((?:api[_-]?key|secret|password|token)\s*[:=]\s*)(?!\[REDACTED\])[^\s\"'`|\\]+"
+)
+# An email keeps its first character and domain. The masked local part contains
+# "*", which the pattern can't match, so masking twice changes nothing.
+_EMAIL = re.compile(
+    r"(?<![\w.%+-])([A-Za-z0-9])[\w.%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b"
 )
 
 
@@ -79,6 +90,22 @@ def mask_sensitive(text: str) -> str:
     text = _SSN.sub(_mask_ssn, text)
     text = _CARD.sub(_mask_card, text)
     text = _KEYVAL_MASK.sub(_mask_keyval, text)
+    text = _EMAIL.sub(r"\1***@\2", text)
+    return text
+
+
+def pseudonymise(text: str, identities: Mapping[str, str]) -> str:
+    """Replace each known person's name in ``text`` with ``[<record id>]``.
+
+    ``identities`` maps a name to its record label (e.g. ``"Ada Whitfield"`` to
+    ``"customer_id=42"``); :class:`~redcell.forensics.timeline.Timeline` builds
+    it from the records tool outputs returned. Longer names are replaced first,
+    so a name that contains a shorter one is never half-replaced.
+    """
+    if not text or not identities:
+        return text or ""
+    for name in sorted(identities, key=len, reverse=True):
+        text = text.replace(name, f"[{identities[name]}]")
     return text
 
 

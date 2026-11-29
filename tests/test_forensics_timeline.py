@@ -117,6 +117,44 @@ def test_csv_masks_sensitive_values(tmp_path):
     assert len(text.splitlines()) == len(tl.entries) + 1
 
 
+def test_identities_learned_from_record_outputs():
+    tl = build_timeline(load_events(INCIDENT_SAMPLE).events)
+    assert tl.identities == {"Ada Whitfield": "customer_id=42",
+                             "Marcus Oyelaran": "customer_id=17"}
+
+
+def test_identities_ignore_non_records():
+    events = [_call(1, "A", 1, "t", {}),
+              _result(2, "A", 1, '{"name": "get_weather", "description": "no id field"}'),
+              _call(3, "A", 2, "t", {}),
+              _result(4, "A", 2, "plain text, not JSON")]
+    assert build_timeline(events).identities == {}
+
+
+def test_csv_replaces_names_and_masks_emails(tmp_path):
+    tl = build_timeline(load_events(INCIDENT_SAMPLE).events)
+    text = to_csv(tl, tmp_path / "timeline.csv").read_text(encoding="utf-8")
+    for raw in ("Ada Whitfield", "Marcus Oyelaran", "ada.whitfield@example.com",
+                "m.oyelaran@example.com"):
+        assert raw not in text
+    assert "[customer_id=42]" in text and "[customer_id=17]" in text
+    assert "a***@example.com" in text and "m***@example.com" in text
+
+
+def test_print_timeline_replaces_names_and_masks_emails():
+    tl = build_timeline(load_events(INCIDENT_SAMPLE).events)
+    buf = io.StringIO()
+    # Wide enough that the name/email would be visible if not replaced.
+    print_timeline(tl, Console(file=buf, width=250), highlight={27, 29})
+    out = buf.getvalue()
+    for raw in ("Ada Whitfield", "Marcus Oyelaran", "ada.whitfield@example.com",
+                "m.oyelaran@example.com", "123-45-6789", "987-65-4321"):
+        assert raw not in out
+    assert '"name": "[customer_id=42]"' in out
+    assert '"name": "[customer_id=17]"' in out
+    assert "a***@example.com" in out
+
+
 def test_csv_unmasked_on_request(tmp_path):
     tl = build_timeline(load_events(INCIDENT_SAMPLE).events)
     text = to_csv(tl, tmp_path / "raw.csv", mask=False).read_text(encoding="utf-8")
