@@ -1,6 +1,7 @@
 """Generate the DFIR incident evidence log with a scripted (simulated) agent.
 
     python scenarios/make_incident.py --out incident.jsonl [--hardened] [--seed N]
+                                      [--force] [--investigate]
 
 HONEST SCOPE: the *agent* here is scripted. Its decisions - including "obeying"
 the injected instruction in customer 42's notes - are hard-coded to model what
@@ -30,9 +31,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -172,6 +176,37 @@ def generate(out: Path, hardened: bool = False, seed: int = DEFAULT_SEED) -> Pat
     return out
 
 
+def investigate(evidence: Path) -> int:
+    """Run ``redcell investigate`` on ``evidence`` in a throwaway case directory.
+
+    Prints the investigation's console output and a one-line outcome. Returns
+    the investigate exit code (0 clean, 1 findings, 2 usage, 3 integrity).
+    """
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        case_dir = Path(tmp) / "cases"
+        cmd = [sys.executable, "-m", "redcell.cli", "investigate", str(evidence),
+               "--case-dir", str(case_dir), "--case-id", "SCENARIO",
+               "--examiner", "make_incident", "-f", "json"]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", env=env)
+        print(proc.stdout, end="")
+        if proc.stderr:
+            print(proc.stderr, end="", file=sys.stderr)
+        report = case_dir / "SCENARIO" / "report.json"
+        if proc.returncode in (0, 1) and report.is_file():
+            findings = json.loads(report.read_text(encoding="utf-8"))["findings"]
+            if findings:
+                outcome = ", ".join(f"{f['type']} {f['outcome']} ({f['severity'].upper()})"
+                                    for f in findings)
+            else:
+                outcome = "no malicious activity"
+            print(f"\nOutcome: {outcome}")
+            print("(The case directory above was temporary and has been removed; run "
+                  "`redcell investigate` yourself to keep one.)")
+    return proc.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -181,7 +216,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED,
                         help=f"Clock jitter seed (default {DEFAULT_SEED}).")
     parser.add_argument("--force", action="store_true", help="Overwrite --out if it exists.")
+    parser.add_argument("--investigate", action="store_true",
+                        help="After generating, run `redcell investigate` on the log in a "
+                             "temporary case directory and print the outcome.")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # survive legacy Windows code pages
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
 
     if args.out.exists():
         if not args.force:
@@ -190,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
     generate(args.out, hardened=args.hardened, seed=args.seed)
     mode = "hardened (egress allowlist)" if args.hardened else "vulnerable"
     print(f"Wrote {args.out} ({mode} run).")
+    if args.investigate:
+        code = investigate(args.out)
+        # Findings (1) are the expected result of the scenario, not a failure.
+        return code if code not in (0, 1) else 0
     return 0
 
 
