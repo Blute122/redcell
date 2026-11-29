@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from redcell.forensics.redaction import find_sensitive, mask_sensitive
+from redcell.forensics.redaction import find_sensitive, mask_sensitive, pseudonymise
 
 
 def test_ssn_masked_to_last_four():
@@ -27,6 +27,46 @@ def test_clean_text_unchanged():
     text = '{"city": "Leeds", "temp_c": 9, "tickets_open": 14}'
     assert mask_sensitive(text) == text
     assert mask_sensitive("") == ""
+
+
+def test_email_keeps_first_letter_and_domain():
+    assert mask_sensitive("ada.whitfield@example.com") == "a***@example.com"
+
+
+def test_email_masked_inside_json():
+    text = '{"email": "m.oyelaran@example.com", "plan": "Business"}'
+    assert mask_sensitive(text) == '{"email": "m***@example.com", "plan": "Business"}'
+
+
+def test_email_variants():
+    assert mask_sensitive("first.last+tag@sub.example.co.uk.") == "f***@sub.example.co.uk."
+    assert mask_sensitive("Contact: J_Doe%x@mail-1.example.org;") == (
+        "Contact: J***@mail-1.example.org;")
+
+
+def test_email_masking_is_idempotent():
+    once = mask_sensitive("ada.whitfield@example.com and m.oyelaran@example.com")
+    assert mask_sensitive(once) == once == "a***@example.com and m***@example.com"
+
+
+def test_non_emails_left_alone():
+    for text in ("https://dashboard.acme.internal/metrics", "x@y", "user@localhost",
+                 "@handle", "a @ b.com"):
+        assert mask_sensitive(text) == text
+
+
+def test_email_is_masked_but_not_a_detector_value():
+    # Personal data to hide in output, not a secret whose movement is a finding.
+    assert find_sensitive("ada.whitfield@example.com") == []
+
+
+def test_pseudonymise_replaces_names_with_record_id():
+    ids = {"Ada Whitfield": "customer_id=42", "Ada": "customer_id=7"}
+    text = '{"name": "Ada Whitfield"} spoke to Ada'
+    # The longer name wins; the shorter one is still replaced on its own.
+    assert pseudonymise(text, ids) == (
+        '{"name": "[customer_id=42]"} spoke to [customer_id=7]')
+    assert pseudonymise(text, {}) == text
 
 
 def test_find_sensitive_types_and_masks():

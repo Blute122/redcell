@@ -280,7 +280,7 @@ def investigate(
     log_action(case, "analysed", examiner,
                f"Parsed {len(loaded.events)} events ({len(loaded.errors)} unparseable lines); "
                f"built timeline of {len(timeline.calls)} tool calls; "
-               f"{len(inv.findings)} finding(s).")
+               f"{len(inv.findings)} finding{'' if len(inv.findings) == 1 else 's'}.")
     if not verify(case, examiner):
         _integrity_failure("working copy changed during analysis")
 

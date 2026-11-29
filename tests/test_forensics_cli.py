@@ -163,3 +163,20 @@ def test_scan_unchanged():
 def test_help_lists_new_commands():
     result = runner.invoke(app, ["--help"])
     assert "investigate" in result.output and "verify-case" in result.output
+
+
+def test_custody_note_counts_findings_in_words(tmp_path):
+    _investigate(tmp_path)
+    entries = json.loads((tmp_path / "cases" / "T-1" / "custody.json")
+                         .read_text(encoding="utf-8"))["entries"]
+    analysed = next(e for e in entries if e["action"] == "analysed")
+    assert analysed["note"].endswith("; 1 finding.")
+
+
+def test_console_output_has_no_names_or_emails(tmp_path, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "250")  # wide, so nothing hides behind truncation
+    result = _investigate(tmp_path)
+    for raw in ("Ada Whitfield", "Marcus Oyelaran", "ada.whitfield@example.com",
+                "m.oyelaran@example.com"):
+        assert raw not in result.output
+    assert "[customer_id=42]" in result.output
