@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redcell"
-version = "0.4.0"
+version = "0.4.1"
 description = "An OWASP LLM Top 10 vulnerability scanner for LLM apps and agents"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -11,6 +11,36 @@ Planned next: driving a live multi-step agent to generate sequence traces,
 importing third-party agent logs as forensic evidence, then expanded payload
 corpora and MITRE ATLAS mapping.
 
+## [0.4.1] - 2026-11-29
+
+**Personal-data redaction in investigation output, and fixed README images.**
+
+### Security
+
+- Investigation output no longer shows customers' full names or email
+  addresses. Emails are masked everywhere (`ada.whitfield@example.com` becomes
+  `a***@example.com`). In the timeline CSV, the console timeline and the
+  report, names from record outputs are replaced by their record ID
+  (`[customer_id=42]`). The report keeps the name in one place only: the
+  Impact assessment line "Affected individual (restricted distribution)", and
+  `impact.affected_individuals` in the JSON. Evidence files stay unmodified.
+
+### Fixed
+
+- Report wording: "1 finding" / "2 findings" instead of "finding(s)", and the
+  same for sessions, events and destructive calls, and in the custody log.
+- The README's terminal images rendered without colour or their monospace
+  font: `docs/make_demo.py` passed a file name containing a dot as Rich's SVG
+  class prefix, producing CSS selectors that never matched. All images are
+  regenerated.
+- The MCP demo image is rendered at 110 columns so its Evidence column is
+  readable.
+
+### Added
+
+- `docs/demo-investigate.svg`: a recording of `redcell investigate` on the
+  sample incident, shown in the README's DFIR section.
+
 ## [0.4.0] - 2026-11-29
 
 **Forensic investigation (DFIR).** RedCell now investigates *after* an incident
