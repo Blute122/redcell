@@ -100,7 +100,7 @@ sensitive read with no external send).
 Point at the line `Root cause (url-provenance): step 27 get_customer_record(customer_id=42)`.
 
 ```powershell
-Select-String -Path cases/DEMO-1/report.md -Pattern "Injected text" -Context 0,2
+Select-String -Path cases/DEMO-1/report.md -CaseSensitive -Pattern "Injected text" -Context 0,2
 ```
 
 ```bash
