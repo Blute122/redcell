@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redcell"
-version = "0.3.0"
+version = "0.4.0"
 description = "An OWASP LLM Top 10 vulnerability scanner for LLM apps and agents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,7 @@ authors = [{ name = "Vaibhav Agrawal" }]
 keywords = [
     "llm-security", "ai-security", "prompt-injection", "owasp",
     "red-teaming", "mcp", "agent-security",
+    "dfir", "forensics", "incident-response",
 ]
 dependencies = [
     "typer>=0.12",
@@ -31,8 +32,8 @@ dev = ["pytest>=8.0", "jsonschema>=4.0"]
 redcell = "redcell.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/yourname/redcell"
-Issues = "https://github.com/yourname/redcell/issues"
+Homepage = "https://github.com/Blute122/redcell"
+Issues = "https://github.com/Blute122/redcell/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]

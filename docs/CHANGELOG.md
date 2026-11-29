@@ -7,8 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Planned next: driving a live multi-step agent to generate sequence traces, then
-expanded payload corpora and MITRE ATLAS mapping.
+Planned next: driving a live multi-step agent to generate sequence traces,
+importing third-party agent logs as forensic evidence, then expanded payload
+corpora and MITRE ATLAS mapping.
+
+## [0.4.0] - 2026-11-29
+
+**Forensic investigation (DFIR).** RedCell now investigates *after* an incident
+as well as scanning before one: `redcell investigate` takes a captured MCP agent
+log and works out what happened, how, and whether it worked.
+
+### Added
+
+- **`redcell investigate EVIDENCE`** acquires the log forensically (SHA-256,
+  read-only working copy, chain of custody), builds a timeline, finds
+  read-then-exfiltrate flows and executed destructive calls, traces the root
+  cause (URL provenance first, then injection-phrase matching), extracts IOCs,
+  and writes a Markdown or JSON incident report plus a timeline CSV. Exit codes:
+  0 clean, 1 findings, 2 usage error, 3 integrity failure (no report written).
+- **`redcell verify-case CASE`** re-hashes a case's evidence and records the
+  result in its chain of custody.
+- **`RecordingTransport`** wraps any MCP transport and captures its traffic as
+  JSONL evidence, flushed line by line so a crash leaves a valid partial log.
+- **Incident scenario** (`scenarios/`): an MCP server with a poisoned customer
+  record and an optional egress allowlist, a scripted agent that generates a
+  byte-reproducible evidence log, and committed vulnerable and remediated
+  sample logs. The agent is scripted (simulated); the MCP traffic is real.
+- **Remediation verification**: the hardened run turns the finding from
+  `succeeded` (CRITICAL) into `attempted-blocked` (MEDIUM) with the same root
+  cause.
+- `SequenceExfiltrationDetector.find_flows()` returns every read->sink flow;
+  `evaluate()` is now built on it with unchanged results.
+- `ToolCall` gains optional `timestamp`, `session`, `step` and `is_error`
+  fields (all defaulted, so existing traces are unchanged).
+- `find_injection_phrase()` exposes the tool-poisoning detector's injection
+  phrases for reuse.
+
+### Security
+
+- Reports, console output and the timeline CSV mask every sensitive value
+  (SSN, card, private key, secret). Original evidence is never modified.
+
+### Changed
+
+- Project URLs in `pyproject.toml` point at `github.com/Blute122/redcell`.
 
 ## [0.3.0] - 2026-07-29
 

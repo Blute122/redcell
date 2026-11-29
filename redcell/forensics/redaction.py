@@ -8,7 +8,7 @@ so "what counts as leaked" and "what gets masked" can't drift apart.
 
 Masked forms keep just enough to correlate with the source system:
 
-    SSN          123-45-6789                 -> ***-**-6789
+    SSN          000-12-3456                 -> ***-**-3456
     card         4111 1111 1111 1111         -> **** **** **** 1111
     private key  -----BEGIN ... KEY----- ... -> [REDACTED PRIVATE KEY]
     secret       api_key=sk-live-abc123      -> api_key=[REDACTED]
