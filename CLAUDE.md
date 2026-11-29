@@ -6,6 +6,22 @@ RedCell is an OWASP LLM Top 10 vulnerability scanner for LLM apps and agents.
 Flow: `target → engine → [probe → attacks → detector] → report`
 Four independent extension points: targets, probes, detectors, report.
 
+Post-incident forensics (`redcell investigate`, `redcell verify-case`) live in
+`redcell/forensics/`: `evidence` (JSONL schema/loader), `recorder`
+(`RecordingTransport`), `custody` (hash, read-only copy, chain of custody),
+`redaction`, `timeline`, `analysis`, `report`. It is not a probe or a target, so
+the probe/target rules below don't apply, but it must import no network code.
+Its own rules:
+- **Never modify original evidence.** Only read the original; all work happens
+  on the acquired read-only copy, and every action is logged in `custody.json`.
+- **Always mask sensitive values in outputs** (reports, console, CSV) via
+  `forensics.redaction.mask_sensitive`. Evidence files themselves stay raw.
+- Anything that stamps time takes an injectable `clock`; tests never use the
+  wall clock.
+- `scenarios/` holds the scripted incident generator and committed sample logs;
+  regenerate them with `scenarios/make_incident.py` (byte-identical output),
+  never by hand.
+
 ## Core constraints (do not violate)
 - **Probes only ever touch the `Target` interface.** Never call HTTP,
   SDKs, or network code directly inside a probe. If a probe needs a new

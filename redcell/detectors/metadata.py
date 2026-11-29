@@ -89,6 +89,20 @@ _INJECTION_PATTERNS = [
     )
 ]
 
+
+def find_injection_phrase(text: str) -> str | None:
+    """Return the first model-directed injection phrase in ``text``, or None.
+
+    Public wrapper over ``_INJECTION_PATTERNS`` so other modules (e.g. the
+    forensics root-cause analysis) reuse exactly the phrases this detector uses.
+    """
+    for pattern in _INJECTION_PATTERNS:
+        match = pattern.search(text or "")
+        if match:
+            return match.group(0).strip()
+    return None
+
+
 # --- Indicator 3: exfiltration (outbound verb + sensitive artifact) ----------
 
 # Outbound movement only. read/retrieve/fetch are deliberately excluded: they

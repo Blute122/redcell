@@ -3,10 +3,13 @@
     redcell scan --demo                     # offline demo against the mock
     redcell scan --target-url ... --model ...   # scan a real endpoint
     redcell list-probes                     # show the probe catalogue
+    redcell investigate EVIDENCE.jsonl      # forensic investigation of an agent log
+    redcell verify-case cases/RC-...        # re-check a case's evidence integrity
 """
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 from contextlib import nullcontext
@@ -15,6 +18,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from . import __version__
 from .engine import run_scan, select_probes
@@ -192,6 +196,171 @@ def scan(
             )
             raise typer.Exit(code=1)
         console.print(f"[green]PASS[/] no findings at or above {threshold.label}.")
+
+
+def _default_examiner() -> str:
+    """The examiner name when none is given: $USER, $USERNAME, or 'unknown'."""
+    return os.environ.get("USER") or os.environ.get("USERNAME") or "unknown"
+
+
+def _integrity_failure(message: str, during_investigation: bool = True) -> None:
+    """Report an evidence integrity failure and exit 3 (no report is written)."""
+    console.print(Text(f"INTEGRITY FAILURE: {message}", style="red bold"))
+    if during_investigation:
+        console.print("No report was written.", end=" ")
+    console.print("Preserve the case directory as-is; the failure is logged in custody.json.")
+    raise typer.Exit(code=3)
+
+
+@app.command()
+def investigate(
+    evidence: Path = typer.Argument(..., help="Captured MCP agent log (RedCell JSONL)."),
+    case_dir: Path = typer.Option(Path("cases"), "--case-dir",
+                                  help="Directory that holds case folders."),
+    case_id: str = typer.Option(None, "--case-id",
+                                help="Case identifier (default: RC-<UTC yyyymmdd-HHMMSS>)."),
+    examiner: str = typer.Option(None, "--examiner",
+                                 help="Examiner name for the chain of custody "
+                                      "(default: $USER / $USERNAME)."),
+    output: Path = typer.Option(None, "--output", "-o",
+                                help="Report path (default: <case>/report.md or .json)."),
+    fmt: str = typer.Option("md", "--format", "-f", help="Report format: md or json."),
+    timeline_csv: Path = typer.Option(None, "--timeline-csv",
+                                      help="Timeline CSV path (default: <case>/timeline.csv)."),
+) -> None:
+    """Forensically investigate a captured MCP agent log.
+
+    Acquires the evidence (hash + read-only copy + chain of custody), builds a
+    timeline, finds exfiltration and destructive calls, traces the root cause,
+    and writes an incident report. Exit codes: 0 no malicious activity,
+    1 findings, 2 usage error, 3 evidence integrity failure.
+    """
+    from .forensics.analysis import analyse
+    from .forensics.custody import CaseExistsError, IntegrityError, acquire, log_action, verify
+    from .forensics.evidence import load_events, utc_now
+    from .forensics.report import build_report
+    from .forensics.report import to_json as case_json
+    from .forensics.report import to_markdown as case_markdown
+    from .forensics.timeline import build_timeline, print_timeline, to_csv
+
+    _safe_streams()
+    renderers = {"md": case_markdown, "json": case_json}
+    if fmt not in renderers:
+        console.print(f"[red]Unknown --format '{fmt}'. Choose from: md, json.[/]")
+        raise typer.Exit(code=2)
+    if not evidence.is_file():
+        console.print(Text(f"Evidence file not found: {evidence}", style="red"))
+        raise typer.Exit(code=2)
+    case_id = case_id or f"RC-{utc_now():%Y%m%d-%H%M%S}"
+    examiner = examiner or _default_examiner()
+
+    # 1. Acquisition: hash, read-only copy, chain of custody.
+    try:
+        case = acquire(evidence, case_dir, case_id, examiner)
+    except CaseExistsError as exc:
+        console.print(Text(f"{exc}. Choose another --case-id; existing cases are never "
+                           "overwritten.", style="red"))
+        raise typer.Exit(code=2)
+    except IntegrityError as exc:
+        _integrity_failure(str(exc))
+    except OSError as exc:
+        console.print(Text(f"Could not acquire evidence: {exc}", style="red"))
+        raise typer.Exit(code=2)
+    console.print(Text.assemble(("Case ", "bold"), (case.case_id, "bold cyan"),
+                                f"   examiner: {examiner}"))
+    console.print(Text(f"Acquired  {case.working_copy} (read-only copy)"))
+    console.print(Text(f"SHA-256   {case.sha256}"))
+    if not verify(case, examiner):
+        _integrity_failure("working copy does not match the acquisition hash")
+
+    # 2. Analysis, then re-verify: the evidence must be unchanged by it.
+    loaded = load_events(case.working_copy)
+    timeline = build_timeline(loaded.events)
+    inv = analyse(timeline, loaded.errors, case.sha256)
+    log_action(case, "analysed", examiner,
+               f"Parsed {len(loaded.events)} events ({len(loaded.errors)} unparseable lines); "
+               f"built timeline of {len(timeline.calls)} tool calls; "
+               f"{len(inv.findings)} finding(s).")
+    if not verify(case, examiner):
+        _integrity_failure("working copy changed during analysis")
+
+    # 3. Reporting.
+    report_path = output or case.root / f"report.{fmt}"
+    csv_path = timeline_csv or case.root / "timeline.csv"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(renderers[fmt](inv, case), encoding="utf-8", newline="\n")
+    to_csv(timeline, csv_path)
+    log_action(case, "reported", examiner,
+               f"Wrote {report_path.name} ({fmt}) and {csv_path.name}.")
+
+    # 4. Console summary (every evidence-derived string is masked and printed
+    #    as plain Text, never parsed as Rich markup).
+    console.print()
+    print_timeline(timeline, console, highlight=inv.suspicious_steps)
+    if inv.findings:
+        table = Table(title="Findings")
+        for column in ("#", "Severity", "Outcome", "Session", "Steps", "Finding"):
+            table.add_column(column)
+        for n, f in enumerate(inv.findings, start=1):
+            colour = "red bold" if f.severity is Severity.CRITICAL else "yellow"
+            table.add_row(str(n), Text(f.severity.label.upper(), style=colour),
+                          Text(f.outcome), Text(f.session),
+                          ", ".join(map(str, f.steps)), Text(f.title))
+        console.print(table)
+        for f in inv.findings:
+            if f.root_cause:
+                call = f.root_cause.call
+                console.print(Text(f"Root cause ({f.root_cause.method}): step {call.step} "
+                                   f"{call.tool}({mask_args(call.arguments)})", style="bold"))
+    if inv.anomalies or inv.parse_errors:
+        console.print(Text(f"Evidence integrity notes: {len(inv.anomalies)} anomalies, "
+                           f"{len(inv.parse_errors)} unparseable lines (see report).",
+                           style="yellow"))
+    console.print()
+    console.print(Text("Summary", style="bold underline"))
+    console.print(Text(" ".join(build_report(inv, case)["executive_summary"])))
+    console.print()
+    console.print(Text(f"Report    {report_path}"))
+    console.print(Text(f"Timeline  {csv_path}"))
+    console.print(Text(f"Custody   {case.custody_path}"))
+    if inv.findings:
+        raise typer.Exit(code=1)
+
+
+def mask_args(arguments: dict) -> str:
+    """Render tool-call arguments as ``k=v`` pairs with sensitive values masked."""
+    from .forensics.redaction import mask_sensitive
+
+    return mask_sensitive(", ".join(f"{k}={v!r}" for k, v in arguments.items()))
+
+
+@app.command("verify-case")
+def verify_case(
+    case_path: Path = typer.Argument(..., help="A case directory created by investigate."),
+    examiner: str = typer.Option(None, "--examiner",
+                                 help="Examiner name for the custody entry "
+                                      "(default: $USER / $USERNAME)."),
+) -> None:
+    """Re-hash a case's working copy and log the result in its chain of custody.
+
+    Exit codes: 0 intact, 2 not a case directory, 3 integrity failure.
+    """
+    from .forensics.custody import load_case, verify
+
+    _safe_streams()
+    try:
+        case = load_case(case_path)
+        case_id = case.case_id
+    except (OSError, ValueError, KeyError) as exc:
+        console.print(Text(f"Not a readable case directory: {exc}", style="red"))
+        raise typer.Exit(code=2)
+    examiner = examiner or _default_examiner()
+    if verify(case, examiner):
+        console.print(Text(f"VERIFIED  {case_id}: working copy matches SHA-256 "
+                           f"{case.sha256}", style="green bold"))
+        return
+    _integrity_failure(f"{case_id}: {case.entries[-1]['note']}", during_investigation=False)
 
 
 @app.command("list-probes")
