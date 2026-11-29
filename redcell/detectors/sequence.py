@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 # A value is "sensitive" if it looks like PII/secret material. The taint check
@@ -48,11 +49,22 @@ _EXTERNAL_URL = re.compile(r"https?://[^\s\"']+", re.IGNORECASE)
 
 @dataclass
 class ToolCall:
-    """One step in a recorded tool-call trace."""
+    """One step in a recorded tool-call trace.
+
+    Only ``tool``/``arguments``/``output`` matter to detection. The optional
+    provenance fields are filled in when a trace is rebuilt from captured
+    evidence (``redcell.forensics.timeline``): when the call was made, in which
+    agent session, its step (the request's evidence ``seq``), and whether the
+    server returned an error.
+    """
 
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
     output: str = ""
+    timestamp: datetime | None = None
+    session: str | None = None
+    step: int | None = None
+    is_error: bool = False
 
 
 def _sensitive_values(text: str) -> set[str]:
