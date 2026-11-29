@@ -40,7 +40,11 @@ _MCP_SERVER = _REPO / "tests" / "mock_mcp_server.py"
 # README image into roughly a 900px column, so effective character width is
 # ~900/columns px. At 160 columns that is ~5.6px - unreadable, and it reads as
 # muddy grey no matter the palette. 96 columns gives ~9.4px.
-_HERO_WIDTH = 80      # the compact MCP capture used at the top (~11.2px/char)
+# The MCP capture was 80 columns, but once the insecure-auth probe added rows
+# the fixed columns left Evidence ~10 characters wide - unreadable. 110 gives
+# Evidence ~28 characters (the "SUCCEEDED"/"rejected" outcome fits) at the
+# same scale as the full demo image.
+_HERO_WIDTH = 110     # the MCP capture used at the top (~8.2px/char)
 _FULL_WIDTH = 110     # the full demo scan; 20 findings can't also be large
 
 #: Light palette - dark text on white. A dark terminal theme looks natural but
